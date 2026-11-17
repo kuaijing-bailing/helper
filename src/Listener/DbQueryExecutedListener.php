@@ -52,19 +52,18 @@ class DbQueryExecutedListener implements ListenerInterface
             if (str_contains($sql, 'temp_org_menu') || str_contains($sql, 'temp_system_menu') || str_starts_with($sql, 'insert into `operation_logs`')) {
                 return;
             }
-            // 只格式化日志副本；脱敏模式不另存原始 bindings，避免旁路泄露。
+            // 只格式化日志副本；context 不重复记录绑定参数及数量。
             $context = [
                 'sensitive_log_mode' => $plaintext ? 'plaintext' : 'redacted',
                 'connection_name' => $event->connectionName,
-                'binding_count' => count($event->bindings),
-                'operation' => preg_match('/^\s*(select|insert|update|delete|with|alter|create|drop|begin|commit|rollback)\b/i', $event->sql, $matches) ? strtoupper($matches[1]) : 'OTHER',
             ];
-            if ($plaintext) {
-                $context['bindings'] = $event->bindings;
-            }
             $sql = SqlLogHelper::format($sql, $event->connection->prepareBindings($event->bindings), $plaintext, (string) $event->connection->getDriverName());
-            if ($event->time > 2000) {
-                $this->logger->warning(sprintf('[%sms] -db- %s', $event->time, $sql), $context);
+            if ($event->time > 3000) {
+                $this->logger->warning(sprintf('[%sms] -db- SQL query exceeded 3s: %s', $event->time, $sql), $context);
+            } elseif ($event->time > 2000) {
+                $this->logger->warning(sprintf('[%sms] -db- SQL query exceeded 2s: %s', $event->time, $sql), $context);
+            } elseif ($event->time > 1000) {
+                $this->logger->warning(sprintf('[%sms] -db- SQL query exceeded 1s: %s', $event->time, $sql), $context);
             } else {
                 $this->logger->info(sprintf('[%sms] -db- %s', $event->time, $sql), $context);
             }
