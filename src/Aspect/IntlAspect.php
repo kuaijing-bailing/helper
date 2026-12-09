@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace Bailing\Aspect;
 
-use Bailing\Helper\Intl\DateTimeContextHelper;
 use Bailing\Helper\Intl\DateTimeHelper;
 use Bailing\Helper\Intl\NumberFormatHelper;
+use Carbon\Carbon;
 use Hyperf\Database\Model\Collection;
 use Hyperf\Database\Model\Model;
 use Hyperf\Di\Annotation\Aspect;
@@ -115,9 +115,9 @@ class IntlAspect extends AbstractAspect
             }
         }
 
-        // 解析时区期间先记下模型，等本次配置取出后再补 i18n，避免模型 get 再次进入解析。
+        // 得到需要日期时间文字展示的配置项 dateTime、date、time
         $tableDateTimeConfig = config('translation.datetime.' . $tableName);
-        $writeDates = function () use ($newResult, $tableDateTimeConfig, $readField, &$fieldValues): void {
+        if (! empty($tableDateTimeConfig)) {
             foreach ($newResult as $model) {
                 if ($model instanceof Model) {
                     foreach ($tableDateTimeConfig as $key => $item) {
@@ -137,7 +137,12 @@ class IntlAspect extends AbstractAspect
                             if (! empty($parentValue[$tmpFieldArr[1]])) {
                                 $tmpValue = $parentValue[$tmpFieldArr[1]];
                                 $tmpNewField = 'i18n_' . $tmpFieldArr[1];
-                                $model->{$tmpFieldArr[0]} = array_merge($parentValue, [$tmpNewField => DateTimeHelper::formatI18nDateTime($tmpValue, $tmpFormat)]);
+                                // 兼容Carbon对象
+                                if ($tmpValue instanceof Carbon) {
+                                    $model->{$tmpFieldArr[0]} = array_merge($parentValue, [$tmpNewField => DateTimeHelper::getDateTimeByUnixTimestamp($tmpValue->getTimestamp(), $tmpFormat)]);
+                                } else {
+                                    $model->{$tmpFieldArr[0]} = array_merge($parentValue, [$tmpNewField => DateTimeHelper::getDateTimeByUnixTimestamp(DateTimeHelper::strtotime($tmpValue), $tmpFormat)]);
+                                }
                                 // 回填嵌套数组后使该字段失效，下一项读取写入访问器处理后的值，保留同一数组内其他日期。
                                 unset($fieldValues[spl_object_id($model)][$tmpFieldArr[0]]);
                             }
@@ -147,18 +152,16 @@ class IntlAspect extends AbstractAspect
                                 continue;
                             }
                             $tmpNewField = 'i18n_' . $tmpField;
-                            $model->{$tmpNewField} = DateTimeHelper::formatI18nDateTime($tmpValue, $tmpFormat);
+                            // 兼容Carbon对象
+                            if ($tmpValue instanceof Carbon) {
+                                $model->{$tmpNewField} = DateTimeHelper::getDateTimeByUnixTimestamp($tmpValue->getTimestamp(), $tmpFormat);
+                            } else {
+                                $model->{$tmpNewField} = DateTimeHelper::getDateTimeByUnixTimestamp(DateTimeHelper::strtotime($tmpValue), $tmpFormat);
+                            }
                             unset($fieldValues[spl_object_id($model)][$tmpNewField]);
                         }
                     }
                 }
-            }
-        };
-        if (! empty($tableDateTimeConfig)) {
-            if (DateTimeContextHelper::isResolving()) {
-                DateTimeContextHelper::defer($writeDates);
-            } else {
-                $writeDates();
             }
         }
 

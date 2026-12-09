@@ -47,7 +47,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
     }
 
     /**
-     * 导入数据.
+     * 导入数据。
+     * 保留工作表原始行号，供错误文件按导入模板顺序回排。
      */
     public function import(Model $model, ?\Closure $closure = null, int $orgId = 0, array $infos = []): bool
     {
@@ -71,7 +72,7 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             $xlsWriterHelper = new XlsWriterHelper();
 
             $importData = [];
-            foreach ($data as $item) {
+            foreach ($data as $rowIndex => $item) {
                 $tmp = [];
                 $errorMsg = '';
                 $emptyRow = true;
@@ -132,6 +133,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
                     continue;
                 }
                 $tmp['result'] = $errorMsg;
+                // 子任务并行消费会打乱写入顺序，错误文件要按工作表原始行号回排。
+                $tmp['excel_row'] = (int) $rowIndex + 1;
                 $importData[] = $tmp;
             }
 
@@ -196,7 +199,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
     }
 
     /**
-     * 导出excel.
+     * 按导入模板列导出。
+     * 错误数据按原始行号回排，缺列补空，字典和日期按模板原值还原。
      */
     public function export(string $filename, array|\Closure $closure, ?\Closure $callbackData = null, bool $isDemo = false, int $orgId = 0, array $infos = []): \Psr\Http\Message\ResponseInterface|string
     {
@@ -294,6 +298,11 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             }
         }
 
+        if (is_array($data)) {
+            // 并行子任务的完成顺序不是工作表顺序，错误文件要按导入模板的原始行号回排。
+            $data = ExportRowBuilder::sortByExcelRow($data);
+        }
+
         $exportData = [];
         if (empty($infos['is_export'])) {
             $exportData = [
@@ -301,27 +310,14 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             ];
         }
         foreach ($data as $item) {
-            $yield = [];
             if ($callbackData) {
                 $item = $callbackData($item);
             }
-            foreach ($this->property as $property) {
-                foreach ($item as $name => $value) {
-                    if ($property['name'] == $name) {
-                        if (! empty($property['dictNameArr'])) {
-                            $yield[] = $property['dictNameArr'][$value] ?? '';
-                        } elseif (! empty($property['dictData'])) {
-                            $yield[] = $property['dictData'][$value] ?? '';
-                        } elseif (! empty($property['path'])) {
-                            $yield[] = data_get($item, $property['path']);
-                        } else {
-                            $yield[] = $value;
-                        }
-                        break;
-                    }
-                }
+            if (! is_array($item)) {
+                $exportData[] = [];
+                continue;
             }
-            $exportData[] = $yield;
+            $exportData[] = ExportRowBuilder::mapRow($this->property, $item);
         }
         if (! empty($this->demoValue) && $isDemo) {
             $yieldData = [];

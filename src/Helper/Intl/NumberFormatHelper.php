@@ -8,7 +8,6 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
-
 namespace Bailing\Helper\Intl;
 
 use NumberFormatter;
@@ -21,14 +20,14 @@ class NumberFormatHelper
      * 缓存键包含所有会影响格式器状态的参数；NumberFormatter 实例只在本类内部使用，
      * 不暴露给业务代码修改，避免不同格式化场景相互污染。
      *
-     * @var array<string, \NumberFormatter>
+     * @var array<string, NumberFormatter>
      */
     private static array $formatterCache = [];
 
     /**
      * 转换数字格式为当前时区的数字格式.
      */
-    public static function getFormatNumber(float|int|string|null $number, ?string $locale = '', int $decimals = 2): bool|string
+    public static function getFormatNumber(int|float|string|null $number, ?string $locale = '', int $decimals = 2): bool|string
     {
         if ($number === null) {
             return '';
@@ -42,7 +41,7 @@ class NumberFormatHelper
         // 设置地区时间格式
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
-        $fmt = self::getFormatter($locale, \NumberFormatter::DECIMAL, $decimals);
+        $fmt = self::getFormatter($locale, NumberFormatter::DECIMAL, $decimals);
         $tmpNumber = $fmt->format($number);
 
         // 中文地区、马来地区需要特殊处理
@@ -56,7 +55,7 @@ class NumberFormatHelper
     /**
      * 转换数字格式为当前时区的书写格式.
      */
-    public static function getFormatNumberSpellOut(float|int|string|null $number, ?string $locale = '', int $decimals = 2): bool|string
+    public static function getFormatNumberSpellOut(int|float|string|null $number, ?string $locale = '', int $decimals = 2): bool|string
     {
         if ($number === null) {
             return '';
@@ -69,14 +68,14 @@ class NumberFormatHelper
         // 设置地区时间格式
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
-        $fmt = self::getFormatter($locale, \NumberFormatter::SPELLOUT, $decimals);
+        $fmt = self::getFormatter($locale, NumberFormatter::SPELLOUT, $decimals);
         return $fmt->format($number);
     }
 
     /**
      * 转换数字格式为当前时区的数字格式（数组）.
      */
-    public static function getFormatNumberArray(float|int|string|null $number, ?string $locale = '', int $decimals = 2): array
+    public static function getFormatNumberArray(int|float|string|null $number, ?string $locale = '', int $decimals = 2): array
     {
         if ($number === null) {
             return [
@@ -101,7 +100,7 @@ class NumberFormatHelper
     /**
      * 转换数字格式为当前时区的货币格式.
      */
-    public static function getFormatCurrency(float|int|string|null $number, string $currency = '', ?string $locale = ''): bool|string
+    public static function getFormatCurrency(int|float|string|null $number, string $currency = '', ?string $locale = ''): bool|string
     {
         if ($number === null) {
             return '';
@@ -116,16 +115,9 @@ class NumberFormatHelper
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
         // 设置货币代码
-        $orgCurrency = $currency === '' ? CurrencyHelper::current() : [];
-        $currency = $currency ?: ($orgCurrency['currency_code'] ?? '');
-        if ($currency === '') {
-            return self::getFormatNumber($number, $locale);
-        }
+        empty($currency) && $currency = cfg('system_default_currency') ?: 'CNY';
 
-        $fmt = clone self::getFormatter($locale, \NumberFormatter::CURRENCY, currency: $currency);
-        if (! empty($orgCurrency['currency_symbol'])) {
-            $fmt->setSymbol(\NumberFormatter::CURRENCY_SYMBOL, $orgCurrency['currency_symbol']);
-        }
+        $fmt = self::getFormatter($locale, NumberFormatter::CURRENCY, currency: $currency);
         $result = $fmt->formatCurrency($number, $currency);
 
         // 台湾和人民币去掉.00
@@ -134,12 +126,12 @@ class NumberFormatHelper
         }
 
         // 中国大陆特殊处理，将 CN¥ 换成 ¥
-        if (! $orgCurrency && $locale == 'zh-CN' && $currency == 'CNY' && str_starts_with($result, 'CN¥')) {
+        if ($locale == 'zh-CN' && $currency == 'CNY' && str_starts_with($result, 'CN¥')) {
             return str_replace('CN¥', '¥', $result);
         }
 
         // 台湾特殊处理，将 $ 换成 NT$
-        if (! $orgCurrency && $locale == 'zh-TW' && $currency == 'TWD' && str_starts_with($result, '$')) {
+        if ($locale == 'zh-TW' && $currency == 'TWD' && str_starts_with($result, '$')) {
             return str_replace('$', 'NT$', $result);
         }
 
@@ -149,7 +141,7 @@ class NumberFormatHelper
     /**
      * 转换数字格式为当前时区的带货币符号格式.
      */
-    public static function getFormatCurrencySpellOut(float|int|string|null $number, string $currency = '', ?string $locale = ''): bool|string
+    public static function getFormatCurrencySpellOut(int|float|string|null $number, string $currency = '', ?string $locale = ''): bool|string
     {
         if ($number === null) {
             return '';
@@ -164,28 +156,21 @@ class NumberFormatHelper
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
         // 设置货币代码
-        $orgCurrency = $currency === '' ? CurrencyHelper::current() : [];
-        $currency = $currency ?: ($orgCurrency['currency_code'] ?? '');
-        if ($currency === '') {
-            return self::getFormatNumber($number, $locale);
-        }
+        empty($currency) && $currency = cfg('system_default_currency') ?: 'CNY';
 
         // 中文环境下且货币符号是人民币、新台币
         if (in_array($locale, ['zh-CN', 'zh-TW']) && in_array($currency, ['CNY', 'TWD'])) {
             return self::toRmb($number);
         }
 
-        $fmt = clone self::getFormatter($locale, \NumberFormatter::CURRENCY, currency: $currency);
-        if (! empty($orgCurrency['currency_symbol'])) {
-            $fmt->setSymbol(\NumberFormatter::CURRENCY_SYMBOL, $orgCurrency['currency_symbol']);
-        }
+        $fmt = self::getFormatter($locale, NumberFormatter::CURRENCY, currency: $currency);
         return $fmt->formatCurrency($number, $currency);
     }
 
     /**
      * 转换数字格式为当前时区的货币格式（数组）.
      */
-    public static function getFormatCurrencyArray(float|int|string|null $number, string $currency = '', ?string $locale = '', int $decimals = 2): array
+    public static function getFormatCurrencyArray(int|float|string|null $number, string $currency = '', ?string $locale = '', int $decimals = 2): array
     {
         if ($number === null) {
             return [
@@ -203,24 +188,19 @@ class NumberFormatHelper
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
         // 设置货币代码
-        $orgCurrency = $currency === '' ? CurrencyHelper::current() : [];
-        $currency = $currency ?: ($orgCurrency['currency_code'] ?? '');
-        if ($currency === '') {
-            $formatted = self::getFormatNumber($number, $locale, $decimals);
-            return ['number' => $formatted, 'show' => $formatted, 'spellOut' => $formatted];
-        }
+        empty($currency) && $currency = cfg('system_default_currency') ?: 'CNY';
 
         return [
             'number' => self::getFormatNumber($number, $locale, $decimals),
-            'show' => self::getFormatCurrency($number, $orgCurrency ? '' : $currency, $locale),
-            'spellOut' => self::getFormatCurrencySpellOut($number, $orgCurrency ? '' : $currency, $locale),
+            'show' => self::getFormatCurrency($number, $currency, $locale),
+            'spellOut' => self::getFormatCurrencySpellOut($number, $currency, $locale),
         ];
     }
 
     /**
      * 转换当前时区的数字格式为标准数字格式.
      */
-    public static function getParseNumber(float|int|string|null $number, ?string $locale = ''): bool|string
+    public static function getParseNumber(string|int|float|null $number, ?string $locale = ''): bool|string
     {
         if ($number === null) {
             return '';
@@ -229,7 +209,7 @@ class NumberFormatHelper
         // 设置地区时间格式
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
-        $fmt = self::getFormatter($locale, \NumberFormatter::DECIMAL);
+        $fmt = self::getFormatter($locale, NumberFormatter::DECIMAL);
         return $fmt->parse($number);
     }
 
@@ -241,7 +221,7 @@ class NumberFormatHelper
         // 设置地区时间格式
         empty($locale) && $locale = cfg('system_locale') ?: 'zh-CN';
 
-        $fmt = self::getFormatter($locale, \NumberFormatter::CURRENCY);
+        $fmt = self::getFormatter($locale, NumberFormatter::CURRENCY);
         $result = $fmt->parseCurrency($numberStr, $currency);
         return ['number' => $result, 'currency' => $currency];
     }
@@ -252,7 +232,7 @@ class NumberFormatHelper
      *return 大写字母
      *小数位为两位.
      */
-    public static function toRmb(float|int|string $num): string
+    public static function toRmb(string|int|float $num): string
     {
         $c1 = '零壹贰叁肆伍陆柒捌玖';
         $c2 = '分角元拾佰仟万拾佰仟亿';
@@ -679,13 +659,13 @@ class NumberFormatHelper
     /**
      * 获取可复用的 NumberFormatter 实例。
      */
-    private static function getFormatter(string $locale, int $style, ?int $decimals = null, string $currency = ''): \NumberFormatter
+    private static function getFormatter(string $locale, int $style, ?int $decimals = null, string $currency = ''): NumberFormatter
     {
         $cacheKey = implode('|', [$locale, $style, $decimals ?? '', $currency]);
         if (! isset(self::$formatterCache[$cacheKey])) {
-            $formatter = new \NumberFormatter($locale, $style);
+            $formatter = new NumberFormatter($locale, $style);
             if ($decimals !== null) {
-                $formatter->setAttribute(\NumberFormatter::FRACTION_DIGITS, $decimals);
+                $formatter->setAttribute(NumberFormatter::FRACTION_DIGITS, $decimals);
             }
             self::$formatterCache[$cacheKey] = $formatter;
         }

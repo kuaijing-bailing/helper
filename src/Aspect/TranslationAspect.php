@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace Bailing\Aspect;
 
-use Bailing\Helper\Intl\DateTimeContextHelper;
 use Bailing\Helper\Intl\DateTimeHelper;
 use Bailing\Helper\TranslationHelper;
+use Carbon\Carbon;
 use Hyperf\Database\Model\Collection;
 use Hyperf\Database\Model\Model;
 use Hyperf\Di\Annotation\Aspect;
@@ -90,19 +90,16 @@ class TranslationAspect extends AbstractAspect
                         }
                     }
                 }
-                $writeInstants = function () use ($model, $dateTimeFieldArr): void {
-                    foreach ($dateTimeFieldArr as $item) {
-                        $value = $model->getAttribute($item);
-                        if (! empty($value)) {
-                            $tmpField = 'i18n_' . $item;
-                            $model->{$tmpField} = DateTimeHelper::formatI18nDateTime($value, 'datetime');
+                foreach ($dateTimeFieldArr as $item) {
+                    $value = $model->getAttribute($item);
+                    if (! empty($value)) {
+                        $tmpField = 'i18n_' . $item;
+                        if ($value instanceof Carbon) {
+                            $model->{$tmpField} = DateTimeHelper::getDateTimeByUnixTimestamp($value->getTimestamp(), 'datetime');
+                        } else {
+                            $model->{$tmpField} = DateTimeHelper::getDateTimeByUnixTimestamp(DateTimeHelper::strtotime($value), 'datetime');
                         }
                     }
-                };
-                if (DateTimeContextHelper::isResolving()) {
-                    DateTimeContextHelper::defer($writeInstants);
-                } else {
-                    $writeInstants();
                 }
             }
         }

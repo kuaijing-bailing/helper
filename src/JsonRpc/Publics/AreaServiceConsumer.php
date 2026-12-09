@@ -8,7 +8,6 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
-
 namespace Bailing\JsonRpc\Publics;
 
 use Bailing\Helper\ApiHelper;
@@ -30,16 +29,6 @@ class AreaServiceConsumer extends AbstractServiceClient implements AreaServiceIn
      * 获取单个数据.
      */
     public function getArea(int $areaCode): array
-    {
-        try {
-            return $this->__request(__FUNCTION__, compact('areaCode'));
-        } catch (\Exception $exception) {
-            return ApiHelper::genServiceErrorData($this->serviceName, $exception);
-        }
-    }
-
-    /** 查询日期格式区域；读取失败保持 RPC 错误，解析器不会当作未配置。 */
-    public function getDateTimeRegion(int $areaCode): array
     {
         try {
             return $this->__request(__FUNCTION__, compact('areaCode'));
