@@ -22,7 +22,7 @@
         }
     },
     "require": {
-        "php": ">=8.1",
+        "php": ">=8.4",
         "ext-bcmath": "*",
         "ext-redis": "*",
         "doctrine/dbal": "^3.0",
@@ -35,7 +35,7 @@
         "hyperf/config-nacos": "^3.1.0",
         "hyperf/constants": "^3.1.0",
         "hyperf/database": "^3.1.0",
-        "hyperf/database-pgsql": "v3.1.55",
+        "hyperf/database-pgsql": "^3.1.55",
         "hyperf/db-connection": "^3.1.0",
         "hyperf/di": "^3.1.0",
         "hyperf/engine": "^1.2|^2.8",
@@ -49,6 +49,7 @@
         "hyperf/logger": "^3.1.0",
         "hyperf/memory": "^3.1.0",
         "hyperf/model-cache": "^3.1.0",
+        "hyperf/laminas-mime": "^3.0",
         "hyperf/paginator": "^3.1.0",
         "hyperf/phar": "^3.1.0",
         "hyperf/process": "^3.1.0",
@@ -67,6 +68,7 @@
         "lizhichao/one-sm": "^1.10",
         "overtrue/flysystem-cos": "^5.0",
         "symfony/console": "^7.4",
+        "symfony/process": "^7.4",
         "tencentcloud/captcha": "^3.0",
         "viest/php-ext-xlswriter-ide-helper": "^1.3.6"
     },

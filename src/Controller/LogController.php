@@ -8,6 +8,7 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
+
 namespace Bailing\Controller;
 
 use Bailing\Helper\ApiHelper;
@@ -32,17 +33,23 @@ class LogController
         $path = str_replace('../', '/', $path);
 
         $nowUser = contextGet('nowUser');
-        //系统后台超级管理员才有权限查看
+        // 系统后台超级管理员才有权限查看
         if ($nowUser->level === 99) {
             $list = FileHelper::getDir(realpath(RUNTIME_BASE_PATH . '/' . $path), realpath(RUNTIME_BASE_PATH) . '/');
             foreach ($list as $key => $value) {
-                //如果是隐藏文件，则不返回
+                // 如果是隐藏文件，则不返回
                 if (str_starts_with($value['fileName'], '.')) {
                     unset($list[$key]);
                 }
             }
-            $list = arraySort($list, 'fileName');
-            return ApiHelper::genSuccessData(['result' => array_values($list)], '获取成功');
+            usort($list, static function (array $first, array $second): int {
+                if ($first['isDir'] !== $second['isDir']) {
+                    return $first['isDir'] ? -1 : 1;
+                }
+
+                return strcmp((string) $first['fileName'], (string) $second['fileName']);
+            });
+            return ApiHelper::genSuccessData(['result' => array_values($list)]);
         }
 
         return ApiHelper::genErrorData('暂无权限查看', 4001);
@@ -57,25 +64,65 @@ class LogController
     {
         $page = request()->input('page');
         $pageSize = request()->input('pageSize', 1000);
+        $line = request()->input('line');
 
         $path = request()->input('path', '');
         $path = str_replace('\\', '/', $path);
         $path = str_replace('../', '/', $path);
 
         $nowUser = contextGet('nowUser');
-        //系统后台超级管理员才有权限查看
+        // 系统后台超级管理员才有权限查看
         if ($nowUser->level === 99) {
             $realPath = realpath(RUNTIME_BASE_PATH . '/' . $path);
             if (! $realPath) {
                 return ApiHelper::genErrorData('文件系统中没找到该文件');
             }
+            if (! is_file($realPath)) {
+                return ApiHelper::genErrorData('该文件不能预览');
+            }
+            $ext = strtolower(pathinfo($realPath, PATHINFO_EXTENSION));
+            if (! in_array($ext, ['log', 'pid', 'cache', 'php'])) {
+                return ApiHelper::genErrorData('该文件不能预览');
+            }
+
             $result = FileHelper::getContent($realPath);
 
-            //如果有分页
-            if ($page) {
+            // 如果有分页
+            if ($page && (int) $page > 0) {
                 $resultArr = explode(PHP_EOL, $result);
-                $result = array_slice($resultArr, (int) ($page - 1) * $pageSize, (int) $pageSize);
-                return ApiHelper::genSuccessData(['result' => $result, 'length' => count($result)], '获取成功');
+                $totalLines = count($resultArr);
+                $offset = (int) ($page - 1) * $pageSize;
+                $result = array_slice($resultArr, $offset, (int) $pageSize);
+                return ApiHelper::genSuccessData([
+                    'result' => $result,
+                    'length' => count($result),
+                    'totalLines' => $totalLines,
+                ], '获取成功');
+            }
+
+            // 支持 line 参数，类似 tail 命令
+            // line > 0: 从第 line 行开始读取 pageSize 行（1-indexed）
+            // line < 0: 从倒数第 |line| 行开始读取，类似 tail -200
+            if ($line !== null && (int) $line !== 0) {
+                $resultArr = explode(PHP_EOL, $result);
+                $totalLines = count($resultArr);
+
+                if ((int) $line > 0) {
+                    $startLine = (int) $line;
+                    $offset = $startLine - 1;
+                    $result = array_slice($resultArr, $offset, (int) $pageSize);
+                } else {
+                    $absLine = abs((int) $line);
+                    $startLine = max($totalLines - $absLine + 1, 1);
+                    $result = array_slice($resultArr, (int) $line);
+                }
+
+                return ApiHelper::genSuccessData([
+                    'result' => $result,
+                    'length' => count($result),
+                    'totalLines' => $totalLines,
+                    'startLine' => $startLine,
+                ], '获取成功');
             }
 
             return ApiHelper::genSuccessData(['result' => $result], '获取成功');

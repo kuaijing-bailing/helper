@@ -8,6 +8,7 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
+
 namespace Bailing\Office\Excel;
 
 use Bailing\Constants\Code\Common\CommonCode;
@@ -30,18 +31,24 @@ use Vtiful\Kernel\Validation;
 
 class XlsWriter extends Excel implements ExcelPropertyInterface
 {
+    private const IMPORT_FILE_DIR_NAME = 'import_file';
+
+    private const IMPORT_FILE_DIR_PERMISSION = 0777;
+
     public static function getSheetData(mixed $request): array
     {
         $file = $request->file('file');
         $tempFileName = 'import_' . time() . '.' . $file->getExtension();
-        $tempFilePath = RUNTIME_BASE_PATH . '/' . $tempFileName;
+        $tempFileDir = self::initImportFileDir();
+        $tempFilePath = $tempFileDir . $tempFileName;
         file_put_contents($tempFilePath, $file->getStream()->getContents());
-        $xlsxObject = new \Vtiful\Kernel\Excel(['path' => RUNTIME_BASE_PATH . '/']);
+        $xlsxObject = new \Vtiful\Kernel\Excel(['path' => $tempFileDir]);
         return $xlsxObject->openFile($tempFileName)->openSheet()->getSheetData();
     }
 
     /**
-     * 导入数据.
+     * 导入数据。
+     * 保留工作表原始行号，供错误文件按导入模板顺序回排。
      */
     public function import(Model $model, ?\Closure $closure = null, int $orgId = 0, array $infos = []): bool
     {
@@ -49,9 +56,10 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
         if ($request->hasFile('file')) {
             $file = $request->file('file');
             $tempFileName = 'import_' . time() . '_' . mt_rand(10000, 99999) . '.' . $file->getExtension();
-            $tempFilePath = RUNTIME_BASE_PATH . '/' . $tempFileName;
+            $tempFileDir = self::initImportFileDir();
+            $tempFilePath = $tempFileDir . $tempFileName;
             file_put_contents($tempFilePath, $file->getStream()->getContents());
-            $xlsxObject = new \Vtiful\Kernel\Excel(['path' => RUNTIME_BASE_PATH . '/']);
+            $xlsxObject = new \Vtiful\Kernel\Excel(['path' => $tempFileDir]);
 
             // 统一设置为字符串类型
             $setTypeArr = [];
@@ -64,7 +72,7 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             $xlsWriterHelper = new XlsWriterHelper();
 
             $importData = [];
-            foreach ($data as $item) {
+            foreach ($data as $rowIndex => $item) {
                 $tmp = [];
                 $errorMsg = '';
                 $emptyRow = true;
@@ -105,6 +113,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
                     if (empty($errorMsg) && ! empty($tmpProperty['dictNameArr'])) {
                         if (in_array($value, $tmpProperty['dictNameArr'])) {
                             $tmp[$tmpProperty['name']] = array_search($value, $tmpProperty['dictNameArr']);
+                        } elseif (in_array($value, array_keys($tmpProperty['dictNameArr']))) {
+                            $tmp[$tmpProperty['name']] = $value;
                         } elseif ($tmpProperty['required']) {
                             $errorMsg = CommonCode::PARAMS_WRONG_WITH_FIELD->genI18nMsg(['field' => $tmpProperty['value']], true, $this->nowLang);
                         }
@@ -123,6 +133,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
                     continue;
                 }
                 $tmp['result'] = $errorMsg;
+                // 子任务并行消费会打乱写入顺序，错误文件要按工作表原始行号回排。
+                $tmp['excel_row'] = (int) $rowIndex + 1;
                 $importData[] = $tmp;
             }
 
@@ -164,7 +176,7 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
                         throw new \Exception($e->getMessage());
                     }
                 }
-
+                @unlink($tempFilePath);
                 return true;
             }
 
@@ -187,7 +199,8 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
     }
 
     /**
-     * 导出excel.
+     * 按导入模板列导出。
+     * 错误数据按原始行号回排，缺列补空，字典和日期按模板原值还原。
      */
     public function export(string $filename, array|\Closure $closure, ?\Closure $callbackData = null, bool $isDemo = false, int $orgId = 0, array $infos = []): \Psr\Http\Message\ResponseInterface|string
     {
@@ -285,6 +298,11 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             }
         }
 
+        if (is_array($data)) {
+            // 并行子任务的完成顺序不是工作表顺序，错误文件要按导入模板的原始行号回排。
+            $data = ExportRowBuilder::sortByExcelRow($data);
+        }
+
         $exportData = [];
         if (empty($infos['is_export'])) {
             $exportData = [
@@ -292,27 +310,14 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
             ];
         }
         foreach ($data as $item) {
-            $yield = [];
             if ($callbackData) {
                 $item = $callbackData($item);
             }
-            foreach ($this->property as $property) {
-                foreach ($item as $name => $value) {
-                    if ($property['name'] == $name) {
-                        if (! empty($property['dictNameArr'])) {
-                            $yield[] = $property['dictNameArr'][$value] ?? '';
-                        } elseif (! empty($property['dictData'])) {
-                            $yield[] = $property['dictData'][$value] ?? '';
-                        } elseif (! empty($property['path'])) {
-                            $yield[] = data_get($item, $property['path']);
-                        } else {
-                            $yield[] = $value;
-                        }
-                        break;
-                    }
-                }
+            if (! is_array($item)) {
+                $exportData[] = [];
+                continue;
             }
-            $exportData[] = $yield;
+            $exportData[] = ExportRowBuilder::mapRow($this->property, $item);
         }
         if (! empty($this->demoValue) && $isDemo) {
             $yieldData = [];
@@ -357,6 +362,10 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
 
         // 判断校验字段
         foreach ($validationField as $key => $item) {
+            // 内联下拉列表包含逗号分隔符和首尾双引号，超过 255 个字符时跳过，避免导出失败
+            if (mb_strlen(implode(',', $item), 'UTF-8') + 2 > 255) {
+                continue;
+            }
             $validation = new Validation();
             $validation = $validation->validationType(Validation::TYPE_LIST)->valueList($item);
             $forRows = max(count($exportData), 22);
@@ -395,5 +404,15 @@ class XlsWriter extends Excel implements ExcelPropertyInterface
         @unlink($filePath);
 
         return $res;
+    }
+
+    private static function initImportFileDir(): string
+    {
+        $tempFileDir = RUNTIME_BASE_PATH . '/' . self::IMPORT_FILE_DIR_NAME . '/';
+        if (! is_dir($tempFileDir)) {
+            mkdir($tempFileDir, self::IMPORT_FILE_DIR_PERMISSION, true);
+        }
+
+        return $tempFileDir;
     }
 }
