@@ -8,6 +8,7 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
+
 namespace Bailing\Helper\Approval;
 
 use Bailing\Helper\ApiHelper;
@@ -19,9 +20,42 @@ use Hyperf\Cache\Annotation\Cacheable;
 use Hyperf\Codec\Json;
 use Hyperf\Database\Schema\Blueprint;
 use Hyperf\Database\Schema\Schema;
+use Psr\Container\ContainerExceptionInterface;
+use Psr\Container\NotFoundExceptionInterface;
 
 class ApprovalProcessHelper
 {
+    /**
+     * 最外层事务提交后，通知审批中心本批业务数据已就绪，重复确认不会触发额外回调。
+     * 发起 addForm 时传 confirm_after_commit=true，同一 third_id 复用时须传递发起时的 commit_batch。
+     * @param int $orgId 发起机构 ID
+     * @param string $thirdId 发起时的 third_id，如开具任务的 task_key
+     * @param string $thirdService 发起时的 third_service
+     * @param string $thirdLabel 发起时的 third_label，未设置时传空字符串
+     * @param string $commitBatch 同一业务单号多次发起时的提交批次，单号本身唯一时可省略
+     * @return bool 是否确认成功，失败时审批中心保留原有等待
+     * @throws ContainerExceptionInterface 审批 RPC 客户端不可用
+     * @throws NotFoundExceptionInterface 审批 RPC 客户端未注册
+     */
+    public static function confirmFormCommit(int $orgId, string $thirdId, string $thirdService, string $thirdLabel = '', string $commitBatch = ''): bool
+    {
+        if ($orgId <= 0 || $thirdId === '' || $thirdService === '') {
+            return false;
+        }
+        $params = [
+            'orgId' => $orgId,
+            'third_id' => $thirdId,
+            'third_service' => $thirdService,
+            'third_label' => $thirdLabel,
+        ];
+        if ($commitBatch !== '') {
+            $params['commit_batch'] = $commitBatch;
+        }
+        $result = service(WorkApprovalServiceInterface::class)->call('confirmFormCommit', $params);
+
+        return ApiHelper::checkDataOk($result);
+    }
+
     public static function getApprovalModuleList(string $alias, int $orgId): array
     {
         // 获取和参数在同一分类中的列表
@@ -233,8 +267,8 @@ class ApprovalProcessHelper
 
     /**
      * 替换审批表单模板.
-     * @throws \Psr\Container\ContainerExceptionInterface
-     * @throws \Psr\Container\NotFoundExceptionInterface
+     * @throws ContainerExceptionInterface
+     * @throws NotFoundExceptionInterface
      */
     public static function replaceFormTemplate(string $alias, array $formValue): array
     {
