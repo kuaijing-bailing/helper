@@ -35,7 +35,7 @@ class RuntimeFileClearJob extends AbstractJobHandler
     protected JobExecutorLoggerInterface $jobExecutorLogger;
 
     /**
-     * 执行任务.
+     * 清理过期运行文件和临时文件，保留 runtime 中的程序缓存。
      */
     public function execute(RunRequest $request): void
     {
@@ -43,8 +43,8 @@ class RuntimeFileClearJob extends AbstractJobHandler
         stdLog()->info('清空缓存日志文件开始执行，文件总数：' . strval(count($fileList)));
         $clearCount = 0;
         foreach ($fileList as $item) {
-            // 程序缓存文件不删除
-            if (! str_contains($item['pathName'], '/container/') && ! str_contains($item['pathName'], 'hyperf.pid')) {
+            // Blade 只在初始化时创建 view，常驻进程运行中删除该目录会导致预览白屏。
+            if (! str_contains($item['pathName'], '/container/') && ! str_contains($item['pathName'], '/view/') && ! str_contains($item['pathName'], 'hyperf.pid')) {
                 if (isDevEnv()) {
                     $day = cfg('clear_cache_day') ?: 1;
                 } else {
@@ -60,7 +60,7 @@ class RuntimeFileClearJob extends AbstractJobHandler
                 }
             }
         }
-        FileHelper::clearEmptyDirs(RUNTIME_BASE_PATH . '/', ['container']);
+        FileHelper::clearEmptyDirs(RUNTIME_BASE_PATH . '/', ['container', 'view']);
         stdLog()->info('清空缓存日志文件完成执行，删除文件总数：' . strval($clearCount));
 
         // 删除24小时前的临时缓存文件
