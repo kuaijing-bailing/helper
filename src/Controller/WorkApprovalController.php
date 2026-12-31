@@ -8,8 +8,10 @@ declare(strict_types=1);
  * @document https://help.kuaijingai.com
  * @contact  www.kuaijingai.com 7*12 9:00-21:00
  */
+
 namespace Bailing\Controller;
 
+use Bailing\Annotation\RateRequest;
 use Bailing\Constants\Code\Common\CommonCode;
 use Bailing\Helper\ApiHelper;
 use Bailing\Helper\Approval\ApprovalProcessHelper;
@@ -17,8 +19,6 @@ use Bailing\Helper\OrgConfigHelper;
 use Bailing\Helper\Webhook\WebhookInvokeHelper;
 use Bailing\Middleware\OrgMiddleware;
 use Bailing\Model\BailingApprovalCategory;
-use Bailing\Model\BailingApprovalModule;
-use Hyperf\Codec\Json;
 use Hyperf\HttpServer\Annotation\Controller;
 use Hyperf\HttpServer\Annotation\GetMapping;
 use Hyperf\HttpServer\Annotation\Middleware;
@@ -51,6 +51,7 @@ class WorkApprovalController
         return ApiHelper::genSuccessData([]);
     }
 
+    /** 按当前机构模板版本通知前端是否需要初始化，同分类的模板不共享初始化标记。 */
     #[GetMapping(path: '/category/process/list')]
     #[Middleware(OrgMiddleware::class)]
     public function approvalProcessList(): array
@@ -67,15 +68,17 @@ class WorkApprovalController
         $result = [];
         $isInit = true;
         foreach ($approvalResult as $item) {
-            // 是否已经初始化过
-            $initConfig = OrgConfigHelper::getConfig($nowAdmin->org_id, 'approval_' . $item['alias']);
-            if (! empty($initConfig)) {
-                $initConfig = Json::decode($initConfig);
-                if (! empty($initConfig['id'])) {
-                    $temp['id'] = $initConfig['id'];
-                } else {
+            $temp = [];
+            if (isset($item['installed'])) {
+                $initConfig = $item['installed'];
+                if (ApprovalProcessHelper::needsUpgrade($item)) {
                     $isInit = false;
                 }
+            } else {
+                $initConfig = OrgConfigHelper::getConfigArr($nowAdmin->org_id, 'approval_' . $item['alias']);
+            }
+            if (! empty($initConfig['id'])) {
+                $temp['id'] = $initConfig['id'];
             } else {
                 $isInit = false;
             }
@@ -92,7 +95,9 @@ class WorkApprovalController
         return ApiHelper::genSuccessData(['list' => $result, 'is_init' => $isInit]);
     }
 
+    /** 按分类加载一次，按机构、别名过滤待升级项，未接入版本机制的模板继续走原消息队列。 */
     #[PostMapping(path: '/approval/process')]
+    #[RateRequest]
     #[Middleware(OrgMiddleware::class)]
     public function approvalProcess(): array
     {
@@ -103,23 +108,29 @@ class WorkApprovalController
         }
         $nowAdmin = contextGet('nowUser');
 
+        $processed = [];
+        $definitions = config('approval_templates', []);
         foreach ($aliasArr as $alias) {
-            $config = OrgConfigHelper::getConfig($nowAdmin->org_id, 'approval_' . $alias);
-            if (! empty($config)) {
-                $config = Json::decode($config);
+            if (isset($processed[$alias])) {
+                continue;
             }
-            if (empty($config['id'])) {
-                $approvalModule = BailingApprovalModule::query()->where('alias', $alias)->first();
-                if (empty($approvalModule)) {
+            $config = OrgConfigHelper::getConfigArr($nowAdmin->org_id, 'approval_' . $alias);
+            if (empty($config['id']) || isset($definitions[$alias])) {
+                $catApprovalList = ApprovalProcessHelper::getApprovalModuleList($alias, $nowAdmin->org_id, true);
+                if (! $catApprovalList) {
                     return ApiHelper::genErrorData('approval module not found');
                 }
-                if (! empty($approvalModule->sub_cat_alias)) {
-                    $catApprovalList = BailingApprovalModule::query()->where('sub_cat_alias', $approvalModule->sub_cat_alias)->get()->toArray();
-                } else {
-                    $catApprovalList = BailingApprovalModule::query()->where('source_type', $approvalModule->source_type)->get()->toArray();
-                }
+                $upgrades = [];
                 $initData = [];
                 foreach ($catApprovalList as $list) {
+                    $processed[$list['alias']] = true;
+                    if (isset($list['installed'])) {
+                        if (! ApprovalProcessHelper::needsUpgrade($list)) {
+                            continue;
+                        }
+                    } elseif (! empty(OrgConfigHelper::getConfigArr($nowAdmin->org_id, 'approval_' . $list['alias'])['id'])) {
+                        continue;
+                    }
                     $firstCategory = BailingApprovalCategory::query()->where('alias', $list['source_type'])->first();
                     if (! $firstCategory) {
                         return ApiHelper::genErrorData('category is not exist,please add category first');
@@ -147,10 +158,19 @@ class WorkApprovalController
                         'first_cate_sort' => ! empty($firstCategory->cate_sort) ? $firstCategory->cate_sort : 0,
                         'second_cate_sort' => $secondCategory ? $secondCategory->cate_sort : 0,
                     ];
-                    $initData[] = $temp;
+                    if (isset($list['installed'])) {
+                        $temp['form_version'] = (int) $list['form_version'];
+                        $upgrades[] = $temp;
+                    } else {
+                        $initData[] = $temp;
+                    }
                 }
-                // 初始化流程
-                ApprovalProcessHelper::initProcess($nowAdmin->org_id, $nowAdmin->id, $alias, $initData);
+                if ($upgrades) {
+                    ApprovalProcessHelper::syncTemplates($nowAdmin->org_id, $nowAdmin->id, $upgrades);
+                }
+                if ($initData) {
+                    ApprovalProcessHelper::initProcess($nowAdmin->org_id, $nowAdmin->id, $alias, $initData);
+                }
             }
         }
         return ApiHelper::genSuccessData([], CommonCode::OPERATION_SUCCESS);

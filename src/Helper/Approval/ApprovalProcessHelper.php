@@ -56,26 +56,58 @@ class ApprovalProcessHelper
         return ApiHelper::checkDataOk($result);
     }
 
-    public static function getApprovalModuleList(string $alias, int $orgId): array
+    /**
+     * 获取同分类模板。已接入独立版本的员工模板按本机构实际安装状态判断是否需要同步。
+     * @return array 含表单定义和可选 installed 标记的模板列表
+     */
+    public static function getApprovalModuleList(string $alias, int $orgId, bool $initializing = false): array
     {
         // 获取和参数在同一分类中的列表
-        $exist = BailingApprovalModule::query()->where('alias', $alias)->first();
+        $exist = BailingApprovalModule::onWriteConnection()->where('alias', $alias)->first();
         if (empty($exist)) {
             return [];
         }
 
         if ($exist->sub_cat_alias) {
-            $list = BailingApprovalModule::query()->where('sub_cat_alias', $exist->sub_cat_alias)->get()->toArray();
+            $list = BailingApprovalModule::onWriteConnection()->where('sub_cat_alias', $exist->sub_cat_alias)->get()->toArray();
         } else {
-            $list = BailingApprovalModule::query()->where('source_type', $exist->source_type)->get()->toArray();
+            $list = BailingApprovalModule::onWriteConnection()->where('source_type', $exist->source_type)->get()->toArray();
         }
 
-        // 判断form表单的版本号是否有变化
+        $definitions = config('approval_templates', []);
+        $managed = [];
+        foreach ($list as $index => $item) {
+            if ((int) $item['approval_type'] === 0 && isset($definitions[$item['alias']])) {
+                $list[$index] = self::publishTemplate($item, $definitions[$item['alias']]);
+                $managed[$index] = $item['alias'];
+            }
+        }
+        if ($managed) {
+            $result = service(WorkApprovalServiceInterface::class)->call('approvalTemplateVersions', [
+                'org_id' => $orgId, 'aliases' => array_values($managed),
+            ]);
+            if (! ApiHelper::checkDataOk($result)) {
+                throw new \RuntimeException('Approval template version query failed');
+            }
+            foreach ($managed as $index => $name) {
+                // 即使公共模板已经最新，也要检查当前机构。旧机构配置的 id 不能作为升级凭据。
+                $list[$index]['installed'] = $result['data'][$name] ?? [];
+                if (! self::needsUpgrade($list[$index])) {
+                    // 超时或部分成功后，下一次读取可用已提交的结果修复旧配置中的模板 ID。
+                    self::rememberTemplateId($orgId, $name, (int) $list[$index]['installed']['id']);
+                }
+            }
+        }
+        if ($initializing) {
+            return $list;
+        }
+
+        // 未接入独立版本的业务继续使用原来的版本检查。
         if (! empty($list)) {
             $config = config('approval');
             foreach ($list as $item) {
                 // 如果approval数组中不包含，则跳过
-                if (empty($config[$item['alias']])) {
+                if (isset($item['installed']) || empty($config[$item['alias']])) {
                     continue;
                 }
                 $approvalService = container()->get($config[$item['alias']]);
@@ -105,11 +137,15 @@ class ApprovalProcessHelper
                         }
                     }
 
-                    BailingApprovalModule::query()->where(['id' => $item['id']])->update([
-                        'form' => Json::encode($newForm),
-                        'form_version' => $newVersion,
-                    ]);
-                    OrgConfigHelper::setConfig($orgId, 'approval_' . $item['alias'], '');
+                    $module = BailingApprovalModule::onWriteConnection()->findOrFail($item['id']);
+                    if ((int) $module->form_version < $newVersion) {
+                        $module->form = $newForm;
+                        $module->form_version = $newVersion;
+                        if (! $module->saveOrFail()) {
+                            throw new \RuntimeException('Approval module save rejected');
+                        }
+                        OrgConfigHelper::setConfig($orgId, 'approval_' . $item['alias'], '');
+                    }
                 }
             }
         }
@@ -117,6 +153,29 @@ class ApprovalProcessHelper
         return $list;
     }
 
+    /** 按审批服务已提交的机构模板版本判断，保留原有模板 ID。 */
+    public static function needsUpgrade(array $item): bool
+    {
+        return empty($item['installed']['id']) || (int) ($item['installed']['form_version'] ?? 0) < (int) $item['form_version'];
+    }
+
+    /** 批量同步后校验保存回执。机构配置沿用旧版 ID 格式，版本只认审批服务的记录。 */
+    public static function syncTemplates(int $orgId, int $uid, array $templates): void
+    {
+        $response = service(WorkApprovalServiceInterface::class)->call('syncApprovalTemplates', [
+            'org_id' => $orgId, 'uid' => $uid, 'templates' => $templates,
+        ]);
+        foreach ($templates as $template) {
+            $alias = $template['alias'];
+            $saved = $response['data'][$alias] ?? [];
+            if (! ApiHelper::checkDataOk($response) || empty($saved['id']) || (int) ($saved['form_version'] ?? 0) < $template['form_version']) {
+                throw new \RuntimeException('Approval template not committed');
+            }
+            self::rememberTemplateId($orgId, $alias, (int) $saved['id']);
+        }
+    }
+
+    /** 兼容旧服务通过消息队列初始化无版本的模板。 */
     public static function initProcess(int $orgId, int $uid, string $alias, array $initData): array
     {
         $params = [
@@ -332,5 +391,46 @@ class ApprovalProcessHelper
             }
         }
         return $newForm;
+    }
+
+    /**
+     * 仅升版时发布公共模板，锁内重新判断以兼容并发访问和多版本滚动部署。
+     * @param array $definition 业务模板提供类及该别名的发布版本
+     */
+    private static function publishTemplate(array $item, array $definition): array
+    {
+        [$provider, $version] = $definition;
+        if ($version <= (int) $item['form_version'] && ! empty($item['form'])) {
+            return $item;
+        }
+        $form = container()->get($provider)->approveForm($item['alias']);
+        if ($version <= 0 || ! $form) {
+            throw new \UnexpectedValueException('Empty or unversioned approval template');
+        }
+        foreach ($form as $index => $field) {
+            $form[$index]['setting'] ??= [];
+        }
+        return (new BailingApprovalModule())->getConnection()->transaction(static function () use ($item, $version, $form): array {
+            $module = BailingApprovalModule::onWriteConnection()->where('alias', $item['alias'])->where('approval_type', 0)->lockForUpdate()->firstOrFail();
+            if ($version > (int) $module->form_version || ($version === (int) $module->form_version && empty($module->form))) {
+                $module->form = $form;
+                $module->form_version = $version;
+                if (! $module->saveOrFail()) {
+                    throw new \RuntimeException('Approval module save rejected');
+                }
+            }
+            return $module->toArray();
+        });
+    }
+
+    /** 兼容仍通过机构配置读取模板 ID 的业务入口，不覆盖其他配置项。 */
+    private static function rememberTemplateId(int $orgId, string $alias, int $id): void
+    {
+        $key = 'approval_' . $alias;
+        $config = OrgConfigHelper::getConfigArr($orgId, $key);
+        if ($id > 0 && (int) ($config['id'] ?? 0) !== $id) {
+            $config['id'] = $id;
+            OrgConfigHelper::setConfigArr($orgId, $key, $config);
+        }
     }
 }
